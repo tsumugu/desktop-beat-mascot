@@ -1,88 +1,178 @@
-const { app, BrowserWindow, ipcMain, screen } = require('electron');
-const path = require('path');
+const { app, BrowserWindow, ipcMain, screen, session, desktopCapturer } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+const os = require('node:os');
 
-let win;
+const page = path.join(__dirname, 'renderer', 'dist', 'desktop-beat-mascot-prototype.html');
+const analysisScript = path.join(__dirname, 'analysis', 'run_structure_lab.py');
+const analysisDir = process.env.DESKTOP_MASCOT_ANALYSIS_DIR ||
+  path.join(os.homedir(), 'Library', 'Application Support', 'desktop-mascot', 'analysis');
+let win, child, fullBounds, compact = false, trustedURL = '';
 
-function createWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
-  const W = 420;
-  const H = 255;
-
-  win = new BrowserWindow({
-    width: W,
-    height: H,
-    // 画面右下に初期配置
-    x: workArea.x + workArea.width - W - 24,
-    y: workArea.y + workArea.height - H - 24,
-    transparent: true,
-    frame: false,
-    hasShadow: false,
-    resizable: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    fullscreenable: false,
-    // 透明ウィンドウでの描画品質安定化
-    backgroundColor: '#00000000',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false
+function stopAnalysis() {
+  if (!child) return;
+  if (child.exitCode === null && child.signalCode === null && child.pid) {
+    try {
+      if (process.platform === 'win32') child.kill();
+      else process.kill(-child.pid, 'SIGTERM');
+    } catch (err) {
+      console.warn('Stopping analysis:', err.message);
     }
-  });
-
-  // 全ワークスペース・最前面（スクリーンセーバーより上）
-  win.setAlwaysOnTop(true, 'screen-saver');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-
-  // 既定はクリックスルー。forward:true で mousemove だけは renderer に届くので、
-  // マスコット/操作パネルの上に来たときだけ renderer から無効化を解除する。
-  win.setIgnoreMouseEvents(true, { forward: true });
-
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  }
+  child = null;
 }
 
-// renderer からのクリックスルー切替
-ipcMain.on('set-ignore-mouse', (_e, ignore) => {
-  if (!win) return;
-  win.setIgnoreMouseEvents(ignore, { forward: true });
-});
+// Start the optional, previously installed local backend on an ephemeral port.
+// No dependency installation, model download, or shell command occurs at launch.
+// If Python is unavailable, the exact same UI runs directly from the build.
+function startAnalysis() {
+  const python = path.join(analysisDir, '.venv', 'bin', 'python');
+  if (!fs.existsSync(python) || !fs.existsSync(analysisScript)) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let settled = false, pending = '';
+    const finish = url => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (!url) stopAnalysis();
+      resolve(url);
+    };
+    const timeout = setTimeout(() => finish(null), 8000);
+    try {
+      child = spawn(python, ['-u', analysisScript, '--port', '0', '--no-browser'], {
+        env: { ...process.env, MASCOT_PAGE: page, MASCOT_VOCAL_WORKER: path.join(analysisDir, '.vocal-stream') },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32'
+      });
+      child.stdout.on('data', data => {
+        const str = data.toString();
+        process.stdout.write(str);
+        if (settled) return;
+        pending += str;
+        const match = pending.match(/(?:^|\n)http:\/\/127\.0\.0\.1:(\d+)\/\s/);
+        if (match) {
+          const port = Number(match[1]);
+          if (port > 0 && port <= 65535) finish('http://127.0.0.1:' + port + '/');
+        }
+      });
+      child.stderr.on('data', data => process.stderr.write(data));
+      child.once('error', err => { console.warn('Local analysis:', err.message); finish(null); });
+      child.once('exit', () => finish(null));
+    } catch (err) {
+      console.warn('Local analysis:', err.message);
+      finish(null);
+    }
+  });
+}
 
-// マスコット本体ドラッグでウィンドウ移動 (dx, dy 相対移動)
-ipcMain.on('move-window-by', (_e, { dx, dy }) => {
-  if (!win) return;
+function isTrusted(event) {
+  return Boolean(win && !win.isDestroyed() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame && event.senderFrame.url === trustedURL);
+}
+
+function getCornerBounds(width, height) {
+  const { workArea } = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+  const w = Math.min(width, workArea.width), h = Math.min(height, workArea.height);
+  return { x: workArea.x + Math.max(0, workArea.width - w - 24),
+    y: workArea.y + Math.max(0, workArea.height - h - 24), width: w, height: h };
+}
+
+function setCompact(value) {
+  if (!win || win.isDestroyed()) return { compact: false };
+  if (value === compact) return { compact };
+  win.setIgnoreMouseEvents(false);
+  if (value) {
+    fullBounds = win.getBounds();
+    compact = true;
+    win.setBounds(getCornerBounds(340, 330));
+    win.setAlwaysOnTop(true, 'floating');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.setSkipTaskbar(true);
+  } else {
+    compact = false;
+    win.setAlwaysOnTop(false);
+    win.setVisibleOnAllWorkspaces(false);
+    win.setSkipTaskbar(false);
+    win.setBounds(fullBounds || getCornerBounds(1020, 720));
+    win.show();
+    win.focus();
+  }
+  return { compact };
+}
+
+ipcMain.handle('set-compact', (event, value) => {
+  if (!isTrusted(event)) throw new Error('Untrusted window');
+  return setCompact(value === true);
+});
+ipcMain.on('set-ignore-mouse', (event, ignore) => {
+  if (isTrusted(event) && compact) win.setIgnoreMouseEvents(ignore === true, { forward: true });
+});
+ipcMain.on('move-window-by', (event, delta) => {
+  if (!isTrusted(event) || !compact || !Number.isFinite(delta?.dx) || !Number.isFinite(delta?.dy)) return;
   const [x, y] = win.getPosition();
-  win.setPosition(Math.round(x + dx), Math.round(y + dy));
+  const limit = v => Math.max(-150, Math.min(150, v));
+  win.setPosition(Math.round(x + limit(delta.dx)), Math.round(y + limit(delta.dy)));
 });
+ipcMain.on('quit-app', event => { if (isTrusted(event)) app.quit(); });
 
-// グラフ表示時にウインドウを拡張する（下端固定で上方向に広げる）
-ipcMain.on('expand-window-by', (_e, dy) => {
-  if (!win) return;
-  const [w, h] = win.getSize();
-  const [x, y] = win.getPosition();
-  // dy > 0 のとき y は上に移動し、height は増える = 画面上の下端は同じ位置をキープ
-  win.setBounds({ x, y: y - dy, width: w, height: h + dy });
-});
-
-ipcMain.on('quit-app', () => app.quit());
+async function createWindow() {
+  const bounds = getCornerBounds(1020, 720);
+  compact = false;
+  fullBounds = bounds;
+  win = new BrowserWindow({
+    ...bounds, transparent: true, frame: false, hasShadow: false,
+    resizable: false, alwaysOnTop: false, skipTaskbar: false,
+    fullscreenable: false, backgroundColor: '#00000000', title: 'Desktop Beat Mascot',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      backgroundThrottling: false
+    }
+  });
+  win.on('closed', () => { win = null; });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url !== trustedURL) event.preventDefault();
+  });
+  win.webContents.on('will-redirect', (event, url) => {
+    if (url !== trustedURL) event.preventDefault();
+  });
+  const local = await startAnalysis();
+  if (!win || win.isDestroyed()) { stopAnalysis(); return; }
+  trustedURL = local || pathToFileURL(page).href;
+  try {
+    await win.loadURL(trustedURL);
+  } catch (err) {
+    console.warn('Local analysis page unavailable:', err.message);
+    stopAnalysis();
+    if (!win || win.isDestroyed()) return;
+    trustedURL = pathToFileURL(page).href;
+    await win.loadURL(trustedURL);
+  }
+}
 
 app.whenReady().then(() => {
-  const { session, desktopCapturer } = require('electron');
-  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-    desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
-      // 最初のディスプレイを選択し、システムオーディオ（loopback）を含める
+  // Existing Electron system-audio bridge, now limited to the app's own page
+  // and an explicit user click. No automatic microphone or screen access.
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    const permitted = win && !win.isDestroyed() && request.frame === win.webContents.mainFrame &&
+      request.frame.url === trustedURL && request.userGesture && request.audioRequested && request.videoRequested;
+    if (!permitted) return callback({});
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      if (!sources.length) return callback({});
       callback({ video: sources[0], audio: 'loopback' });
-    }).catch(err => {
-      console.error('Error getting sources:', err);
-      callback();
-    });
+    } catch (err) {
+      console.warn('System audio:', err.message);
+      callback({});
+    }
   });
-  createWindow();
+  void createWindow().catch(err => { console.error(err); app.quit(); });
 });
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
-
+app.on('before-quit', stopAnalysis);
+app.on('window-all-closed', () => { stopAnalysis(); app.quit(); });
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  if (BrowserWindow.getAllWindows().length === 0) void createWindow().catch(console.error);
 });

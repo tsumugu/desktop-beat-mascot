@@ -1,14 +1,17 @@
 {
   "name": "desktop-mascot",
   "version": "0.1.0",
-  "description": "音に合わせて踊るデスクトップマスコット (Live2D風 / 簡易リグMVP)",
+  "description": "音楽を一緒に聴いてくれるデスクトップマスコット",
   "main": "main.js",
   "scripts": {
-    "build": "esbuild renderer/app.js --bundle --format=esm --outfile=renderer/dist/bundle.js",
-    "watch": "esbuild renderer/app.js --bundle --format=esm --outfile=renderer/dist/bundle.js --watch",
+    "build": "node scripts/build-beat.cjs",
+    "watch": "node --watch-path=renderer/beat --watch-path=assets/parts scripts/build-beat.cjs",
     "start": "npm run build && electron .",
     "editor": "echo 'Open http://localhost:5050/tools/editor.html' && python3 -m http.server 5050",
-    "dist": "npm run build && electron-packager . DesktopMascot --platform=darwin --arch=arm64 --out=dist-app --overwrite --prune=true"
+    "dist": "npm run build && electron-packager . DesktopMascot --platform=darwin --arch=arm64 --out=dist-app --overwrite --prune=true --extend-info=analysis/Info.plist",
+    "test": "node renderer/beat/behavior.test.mjs && node renderer/beat/structure.test.mjs && node renderer/beat/live.test.mjs && node tests/integration.test.cjs && python3 -B -m unittest discover -s analysis -p 'test_*.py'",
+    "setup:analysis": "zsh analysis/setup_analysis.command",
+    "smoke:desktop": "npm run build && electron tests/electron-smoke.cjs"
   },
   "license": "MIT",
   "devDependencies": {
