@@ -1,72 +1,62 @@
-# Desktop Mascot 🎵💃
+# Desktop Beat Mascot
 
-PCの音に合わせて踊る、Live2D風デスクトップマスコット（簡易リグMVP）。
-透明・最前面のウィンドウに1枚絵を表示し、音量で揺れ・ビートでポップします。
+音楽を一緒に聴いてくれるデスクトップマスコット。楽曲の音響・展開と、キャラクターの内部状態から、横ノリ・縦ノリ・手振り・拳振り・ジャンプなどを選びます。
 
-## 使い方
+## 起動
 
-```bash
-npm start        # ビルド + 起動
+macOS / Apple Silicon を中心に開発しています。
+
+```sh
+npm ci
+npm start
 ```
 
-> 初回の依存インストールは `npm install --cache ./.npm-cache` 済み。
+起動するのは Electron の通常画面です。すぐに無音デモを試せます。
 
-起動すると画面右下にマスコットが出ます（音が無くても呼吸・バウンスの待機アニメが動きます）。
-左上に薄い操作パネル（ホバーで濃くなる）があります。
+- **曲を開く**: ローカルの音楽ファイルを再生しながら解析。
+- **システム音声**: Electron の画面・音声キャプチャから再生中のシステム音声を入力します。必要に応じて macOS の「画面とシステムオーディオの収録」権限を許可してください。利用できない環境では「くわしく → 入力・出力デバイス」から BlackHole 等の入力デバイスを選べます。
+- **小窓で表示**: 同じキャラクター・音声・行動状態のまま、透明で最前面の小窓に切り替えます。キャラクターをドラッグして移動、空いている透明領域はクリックスルー。「通常画面」で設定画面に戻ります。
+- 音声入力を終了するには「おためし」に戻すか終了してください。一時停止は動きの停止で、共有の終了とは異なります。
 
-### 音に合わせて踊らせる
-- **mp3を試す**: パネルの音源セレクトで「🎵 mp3ファイル…」を選ぶ、または mp3 をウィンドウにドラッグ＆ドロップ。
-- **システム音声（本命）**: 下記セットアップ後、セレクトに出る「🎙 BlackHole 2ch」を選択。
+通常画面でのポーズプレビューと「くわしく」の診断は従来の試作から引き継いでいます。システム音声共有は明示的な操作で開始し、マイク入力も選択するまで開始しません。映像は表示・保存せず、音楽の解析は端末内で行います。
 
-### 操作
-- マスコット本体をドラッグ → ウィンドウ移動
-- 本体以外はクリックスルー（背後のアプリを操作可）
-- パネルの ✕ → 終了
+## ローカルのモデル推論（任意）
 
-## システム音声キャプチャのセットアップ（macOS）
+Python 3.11 と Swift コンパイラがある Apple Silicon Mac では、明示的にセットアップすると、Sound Analysis のリアルタイム歌唱判定、および All-In-One MLX / Demucs の展開・歌唱解析を使用できます。モデル未導入でも Web Audio の軽量解析は動きます。
 
-macOSは標準で再生音を拾えないため、無料の仮想オーディオ **BlackHole** を使います。
-
-```bash
-brew install blackhole-2ch
+```sh
+# Sound Analysis + MLX（初回の依存関係・モデル取得に通信が必要）
+npm run setup:analysis
+# 歌唱有無の Sound Analysis のみ（MLX をインストールしない）
+npm run setup:analysis -- --native-only
+npm start
 ```
 
-1. `Audio MIDI設定`.app を開く
-2. 左下「＋」→「**複数出力装置**を作成」
-3. その装置で **スピーカー（内蔵出力）** と **BlackHole 2ch** の両方にチェック
-   （これで自分の耳にも音が届きつつ、BlackHoleへも音が流れる）
-4. メニューバーの音量 or `サウンド`設定で、出力をこの複数出力装置に切替
-5. アプリの音源セレクトで **🎙 BlackHole 2ch** を選択 → 再生中の音すべてに反応
+セットアップ先は `~/Library/Application Support/desktop-mascot/analysis` です。`DESKTOP_MASCOT_ANALYSIS_DIR` を指定すると変更できます（既に構築済みの試作の `.venv` / `.vocal-stream` があるフォルダも再利用可能）。起動・終了に合わせて、Electron がループバックの推論サーバーを起動・終了します。インストールや更新を起動時に勝手に行いません。
 
-> 代替: macOS 13+ の ScreenCaptureKit なら仮想デバイス不要だがネイティブ実装が必要。MVPではBlackHole方式。
+詳しくは [解析・素材の設計メモ](analysis/README-structure.md) を参照してください。歌唱・サビなどは推定であり、区間のラベルだけで行動を固定しません。
 
-## Live2D風に“パーツ分け”して強化する（フェーズ0）
+## 開発
 
-今は `assets/layers/full.png`（1枚絵）を1レイヤーとして動かしています。
-パーツごとの透過PNGを用意すると、各部位を独立して動かせて一気にLive2Dらしくなります。
-
-1. 画像編集ソフト（Photoshop / Clip Studio / Krita / GIMP）で立ち絵をパーツ分解
-   - 推奨: 後ろ髪 / 胴体 / 左腕 / 右腕 / 頭 / 前髪 / 目 / 眉 / 口
-   - 各パーツは**キャンバス全体サイズのまま透過で書き出す**（位置合わせのため）
-   - 隠れる領域（腕の下・髪の下）は描き足し（inpaint）しておく
-2. `assets/layers/` に配置
-3. `renderer/rig.js` の `LAYERS` 配列にレイヤーを追加（コメントの例を参照）。
-   `pivot`（支点）・`anchorAt`（配置）・`anim`（動きの種類）を指定するだけ。
-   - 使える動き: `breathe`(呼吸) / `bounce`(上下) / `sway`(傾き) / `beatPop`(ビートで拡大)
-
-## 構成
+```sh
+npm run build   # renderer/dist/ にアセット内包HTMLを生成
+npm test        # 行動・構造・リアルタイム・統合・Python契約テスト
+npm run dist    # macOS arm64 .app を dist-app/ にパッケージ
+```
 
 | ファイル | 役割 |
 |---|---|
-| `main.js` | Electron: 透明・最前面ウィンドウ、クリックスルー、ドラッグ移動IPC |
-| `preload.js` | レンダラ↔main の橋渡し |
-| `renderer/index.html` | ステージ + 操作パネル + CSP |
-| `renderer/rig.js` | PixiJS: レイヤー配置・アニメ（データ駆動） |
-| `renderer/audio.js` | Web Audio + Meyda: 音量/低域/ビート解析 |
-| `renderer/app.js` | 音声特徴量 → リグへ、UI・操作 |
+| `main.js`, `preload.js` | Electronウィンドウ、透明小窓、システム音声、ローカル解析プロセス |
+| `renderer/beat/shell.html`, `app.js` | 確認済みUI、キャラクター描画、音声入力、ネイティブ小窓アダプター |
+| `renderer/beat/behavior.mjs` | リスナー状態と行動モデル、ポーズ生成 |
+| `renderer/beat/structure.mjs`, `live.mjs` | 楽曲構造・反復・ストリーミング推定 |
+| `renderer/beat/layout.json` | キャラクター用レイアウト・リグ |
+| `assets/parts/` | 既存素材と手・袖・口の派生PNG |
+| `scripts/build-beat.cjs` | 承認済みの単体HTML方式を再現するデスクトップ用ビルド |
+| `analysis/` | ローカル推論サーバー、Swift Sound Analysis、任意セットアップ |
 
-ビルドは esbuild（`renderer/app.js` → `renderer/dist/bundle.js`）。`npm run watch` で監視ビルド。
+従来の PixiJS / Meyda レンダラーと素材エディター（`npm run editor`）は参照用に残しています。新しい通常起動は `renderer/beat` を使います。
 
-## 今後の拡張
-- 本格Live2D: Cubism Editor（個人無料）でリギング → `.moc3` → `pixi-live2d-display`（描画基盤は流用可）
-- 口パク（音量で口レイヤー差し替え）、表情・モーション追加、複数衣装
+## 検証上の制約
+
+OSのシステム音声キャプチャはmacOSのバージョン、Electronの版、権限に依存します。すべての音源・歌唱に対する分類精度を保証するものではありません。
